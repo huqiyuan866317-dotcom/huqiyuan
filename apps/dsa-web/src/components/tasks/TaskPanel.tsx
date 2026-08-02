@@ -1,10 +1,12 @@
 import type React from 'react';
+import { useCallback } from 'react';
 import { ChevronDown, RefreshCw, Workflow } from 'lucide-react';
 import { Badge, Button, Card, StatusDot, Tooltip } from '../common';
 import { DashboardPanelHeader } from '../dashboard';
 import type { TaskInfo } from '../../types/analysis';
 import { getRequestedPhaseLabel } from '../../utils/marketPhase';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
+import { useTaskPanelCollapsed } from '../../hooks/useTaskPanelCollapsed';
 
 /**
  * 任务项组件属性
@@ -158,6 +160,19 @@ interface TaskPanelProps {
   className?: string;
   /** 打开运行流面板 */
   onOpenRunFlow?: (task: TaskInfo) => void;
+  /**
+   * 受控折叠态。传入即视为受控模式，HomePage 在桌面侧栏与移动抽屉
+   * 双实例场景下应传入同一份 collapsed，避免各自维护 state 在响应式
+   * 切换后产生漂移（PR #2144 review blocker OR-COR-1fd4ac89）。
+   * 不传时 TaskPanel 走内部 useTaskPanelCollapsed 兜底，保持 issue
+   * #2115 的「不需要外部管理时也可独立使用」语义。
+   */
+  isCollapsed?: boolean;
+  /**
+   * 折叠态变更回调，受控模式下与 isCollapsed 配套使用。
+   * 非受控模式下不传即可，hook 内部自管。
+   */
+  onCollapsedChange?: (collapsed: boolean) => void;
 }
 
 /**
@@ -170,8 +185,27 @@ export const TaskPanel: React.FC<TaskPanelProps> = ({
   title,
   className = '',
   onOpenRunFlow,
+  isCollapsed: controlledCollapsed,
+  onCollapsedChange,
 }) => {
   const { t } = useUiLanguage();
+  // 受控 / 非受控适配：
+  // - HomePage 在 sidebarContent useMemo 里调用 useTaskPanelCollapsed 并把
+  //   isCollapsed / toggleCollapsed 注入到桌面侧栏 + 移动抽屉两个 TaskPanel
+  //   实例，让两侧共享同一份折叠态，避免移动抽屉里折叠后切到桌面布局时
+  //   桌面实例仍展开（PR #2144 OR-COR-1fd4ac89）。
+  // - 不传 isCollapsed 时落到 hook 自管，保持 issue #2115 的独立可用性。
+  const localCollapsed = useTaskPanelCollapsed();
+  const isCollapsed =
+    controlledCollapsed === undefined ? localCollapsed.isCollapsed : controlledCollapsed;
+  const toggleCollapsed = useCallback(() => {
+    if (controlledCollapsed === undefined) {
+      localCollapsed.toggleCollapsed();
+      return;
+    }
+    onCollapsedChange?.(!controlledCollapsed);
+  }, [controlledCollapsed, localCollapsed, onCollapsedChange]);
+
   // 筛选活跃任务（pending / processing / cancel requested）
   const activeTasks = tasks.filter(
     (t) => t.status === 'pending' || t.status === 'processing' || t.status === 'cancel_requested'
@@ -184,12 +218,17 @@ export const TaskPanel: React.FC<TaskPanelProps> = ({
 
   const pendingCount = activeTasks.filter((t) => t.status === 'pending').length;
   const processingCount = activeTasks.filter((t) => t.status === 'processing').length;
+  const totalCount = activeTasks.length;
+  const collapsedSummary = t('taskPanel.collapsedSummary', { count: totalCount });
+  const collapseToggleAriaLabel = isCollapsed
+    ? t('taskPanel.expandAria')
+    : t('taskPanel.collapseAria');
 
   return (
     <Card
       variant="bordered"
       padding="none"
-      className={`home-panel-card overflow-hidden ${className}`}
+      className={`home-panel-card overflow-hidden shrink-0 ${className}`}
     >
       <div className="border-b border-subtle px-3 py-3">
         <DashboardPanelHeader
@@ -214,18 +253,47 @@ export const TaskPanel: React.FC<TaskPanelProps> = ({
                   {t('taskPanel.pendingTasks', { count: pendingCount })}
                 </span>
               ) : null}
+              <Button
+                type="button"
+                variant="ghost"
+                size="xsm"
+                className="h-7 w-7 px-0"
+                onClick={toggleCollapsed}
+                aria-label={collapseToggleAriaLabel}
+                aria-expanded={!isCollapsed}
+                data-testid="task-panel-collapse-toggle"
+              >
+                <ChevronDown
+                  className={`h-4 w-4 transition-transform ${isCollapsed ? '' : 'rotate-180'}`}
+                  aria-hidden="true"
+                />
+              </Button>
             </div>
           )}
         />
       </div>
 
-      <div className="max-h-64 overflow-y-auto p-2">
-        <div className="space-y-2">
-          {activeTasks.map((task) => (
-            <TaskItem key={task.taskId} task={task} onOpenRunFlow={onOpenRunFlow} />
-          ))}
+      {isCollapsed ? (
+        <button
+          type="button"
+          className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 py-2.5 text-left text-xs text-muted-text hover:bg-white/4"
+          onClick={toggleCollapsed}
+          aria-label={collapseToggleAriaLabel}
+          aria-expanded={!isCollapsed}
+          data-testid="task-panel-collapsed-summary"
+        >
+          <span className="min-w-0 truncate">{collapsedSummary}</span>
+          <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        </button>
+      ) : (
+        <div className="max-h-64 overflow-y-auto p-2">
+          <div className="space-y-2">
+            {activeTasks.map((task) => (
+              <TaskItem key={task.taskId} task={task} onOpenRunFlow={onOpenRunFlow} />
+            ))}
+          </div>
         </div>
-      </div>
+      )}
     </Card>
   );
 };
